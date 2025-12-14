@@ -1,0 +1,183 @@
+---
+description: Guidelines for logging, monitoring, and observability in Spring Boot applications.
+globs: src/main/java/**/*.java, src/main/resources/logback*.xml, src/main/resources/log4j*.xml
+alwaysApply: true
+---
+Globs: src/main/java/**/*.java, src/main/resources/**/log*.xml
+
+# Logging & Monitoring Rules
+
+## 1. Logging Framework
+- **Framework**: Use SLF4J with Logback (Spring Boot default)
+- **Logger Declaration**: Use `@Slf4j` (Lombok) or `private static final Logger log = LoggerFactory.getLogger(ClassName.class)`
+- **Log Levels**: Use appropriate levels:
+  - `ERROR`: System errors, exceptions, critical failures
+  - `WARN`: Recoverable issues, deprecated usage, fallback scenarios
+  - `INFO`: Important business events (user actions, state changes)
+  - `DEBUG`: Detailed flow information (for development/troubleshooting)
+  - `TRACE`: Very detailed information (rarely used)
+
+## 2. Logging Best Practices
+
+### 2.1 Structured Logging
+- **Use Structured Logs**: Prefer structured logging (JSON format) for production
+- **Include Context**: Always include relevant context (userId, requestId, operation)
+- **Never Log Sensitive Data**: Never log passwords, tokens, credit cards, health data
+
+```java
+@Slf4j
+@Service
+public class UserService {
+    public User createUser(UserDto dto) {
+        log.info("Creating user with email: {}", dto.getEmail()); // OK
+        // log.info("Creating user with password: {}", dto.getPassword()); // BAD!
+        
+        try {
+            User user = userRepository.save(entity);
+            log.info("User created successfully. userId: {}, email: {}", user.getId(), user.getEmail());
+            return user;
+        } catch (Exception e) {
+            log.error("Failed to create user. email: {}", dto.getEmail(), e);
+            throw new BusinessException("User creation failed", e);
+        }
+    }
+}
+```
+
+### 2.2 Log Format
+- **Development**: Use human-readable format (console appender)
+- **Production**: Use JSON format for log aggregation tools (ELK, CloudWatch, etc.)
+
+### 2.3 Correlation IDs
+- **Request Tracking**: Include correlation/request ID in all logs for a request
+- **MDC (Mapped Diagnostic Context)**: Use MDC for request-scoped data
+
+```java
+@Component
+public class CorrelationIdFilter implements Filter {
+    @Override
+    public void doFilter(ServletRequest request, ServletResponse response, FilterChain chain) {
+        String correlationId = UUID.randomUUID().toString();
+        MDC.put("correlationId", correlationId);
+        MDC.put("userId", getUserIdFromRequest(request));
+        try {
+            chain.doFilter(request, response);
+        } finally {
+            MDC.clear();
+        }
+    }
+}
+```
+
+## 3. Exception Logging
+- **Log Full Stack Trace**: Always log full stack trace for exceptions
+- **Include Context**: Log relevant context (userId, requestId, input parameters)
+- **Don't Log User Input Directly**: Sanitize user inputs before logging
+
+```java
+@Slf4j
+@RestControllerAdvice
+public class GlobalExceptionHandler {
+    @ExceptionHandler(BusinessException.class)
+    public ResponseEntity<ErrorResponse> handleBusinessException(BusinessException e) {
+        log.warn("Business exception occurred. errorCode: {}, message: {}", 
+            e.getErrorCode(), e.getMessage());
+        return ResponseEntity.badRequest().body(ErrorResponse.from(e));
+    }
+    
+    @ExceptionHandler(Exception.class)
+    public ResponseEntity<ErrorResponse> handleException(Exception e) {
+        log.error("Unexpected error occurred", e); // Full stack trace
+        return ResponseEntity.status(500).body(ErrorResponse.internalError());
+    }
+}
+```
+
+## 4. Performance Logging
+- **Slow Query Logging**: Log queries taking > 100ms
+- **API Response Time**: Log API response times (use `@Timed` or interceptor)
+- **Method Execution Time**: Log slow business operations
+
+```java
+@Slf4j
+@Aspect
+@Component
+public class PerformanceLoggingAspect {
+    @Around("@annotation(LogExecutionTime)")
+    public Object logExecutionTime(ProceedingJoinPoint joinPoint) throws Throwable {
+        long start = System.currentTimeMillis();
+        try {
+            Object result = joinPoint.proceed();
+            long duration = System.currentTimeMillis() - start;
+            if (duration > 1000) {
+                log.warn("Slow operation detected. method: {}, duration: {}ms", 
+                    joinPoint.getSignature(), duration);
+            }
+            return result;
+        } catch (Exception e) {
+            log.error("Operation failed. method: {}", joinPoint.getSignature(), e);
+            throw e;
+        }
+    }
+}
+```
+
+## 5. Monitoring & Metrics
+- **Actuator Endpoints**: Use Spring Boot Actuator for health checks and metrics
+- **Custom Metrics**: Use Micrometer for custom business metrics
+- **Health Checks**: Implement health checks for dependencies (DB, Redis, Kafka)
+
+```java
+@Component
+public class DatabaseHealthIndicator implements HealthIndicator {
+    @Override
+    public Health health() {
+        try {
+            // Check database connectivity
+            return Health.up().withDetail("database", "PostgreSQL").build();
+        } catch (Exception e) {
+            return Health.down().withDetail("error", e.getMessage()).build();
+        }
+    }
+}
+```
+
+## 6. Log Configuration
+- **Environment-Specific**: Different log levels for dev vs prod
+- **File Rotation**: Configure log file rotation (size-based, time-based)
+- **Log Retention**: Set retention policy (e.g., keep 30 days)
+
+### Example logback-spring.xml
+```xml
+<configuration>
+    <springProfile name="dev">
+        <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+            <encoder>
+                <pattern>%d{yyyy-MM-dd HH:mm:ss} [%thread] %-5level %logger{36} - %msg%n</pattern>
+            </encoder>
+        </appender>
+        <root level="INFO">
+            <appender-ref ref="CONSOLE" />
+        </root>
+    </springProfile>
+    
+    <springProfile name="prod">
+        <appender name="FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
+            <file>logs/application.log</file>
+            <encoder class="net.logstash.logback.encoder.LogstashEncoder" />
+            <rollingPolicy class="ch.qos.logback.core.rolling.TimeBasedRollingPolicy">
+                <fileNamePattern>logs/application-%d{yyyy-MM-dd}.log</fileNamePattern>
+                <maxHistory>30</maxHistory>
+            </rollingPolicy>
+        </appender>
+        <root level="INFO">
+            <appender-ref ref="FILE" />
+        </root>
+    </springProfile>
+</configuration>
+```
+
+## 7. Alerting
+- **Error Rate**: Alert when error rate exceeds threshold (> 5%)
+- **Response Time**: Alert when P99 latency exceeds SLA (> 200ms)
+- **Dependency Failures**: Alert when critical dependencies (DB, Redis) are down

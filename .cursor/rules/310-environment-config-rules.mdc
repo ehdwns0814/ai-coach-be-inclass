@@ -1,0 +1,165 @@
+---
+description: Rules for managing environment-specific configurations, profiles, and externalized configuration in Spring Boot.
+globs: src/main/resources/application*.yml, src/main/resources/application*.properties
+alwaysApply: true
+---
+Globs: src/main/resources/application*.yml, src/main/resources/application*.properties
+
+# Environment Configuration Rules
+
+## 1. Configuration Files Structure
+- **Base Configuration**: `application.yml` (common settings)
+- **Profile-Specific**: `application-{profile}.yml` (dev, test, staging, prod)
+- **Naming Convention**: Use kebab-case for profile names (`application-dev.yml`, not `application-dev.yml`)
+
+## 2. Configuration Hierarchy
+Spring Boot loads configurations in this order (later overrides earlier):
+1. `application.yml` (base)
+2. `application-{profile}.yml` (profile-specific)
+3. Environment variables
+4. System properties
+5. Command-line arguments
+
+## 3. Profile Management
+
+### 3.1 Active Profile Selection
+- **Development**: `SPRING_PROFILES_ACTIVE=dev` (or `--spring.profiles.active=dev`)
+- **Testing**: `SPRING_PROFILES_ACTIVE=test` (automatically set in `@SpringBootTest`)
+- **Production**: `SPRING_PROFILES_ACTIVE=prod` (set via environment variable)
+
+### 3.2 Profile-Specific Properties
+- **Dev**: Include debug settings, detailed logging, H2/embedded DB options
+- **Test**: Use test databases, mock external services
+- **Prod**: Minimal config, use environment variables for secrets
+
+```yaml
+# application-dev.yml
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5432/coached_dev
+    username: ${DB_USER:coached_user}
+    password: ${DB_PASSWORD:dev_password}
+  jpa:
+    show-sql: true
+    properties:
+      hibernate:
+        format_sql: true
+logging:
+  level:
+    root: INFO
+    com.coached: DEBUG
+
+# application-prod.yml
+spring:
+  datasource:
+    url: ${DB_URL}  # From environment variable
+    username: ${DB_USER}
+    password: ${DB_PASSWORD}
+  jpa:
+    show-sql: false
+logging:
+  level:
+    root: WARN
+    com.coached: INFO
+```
+
+## 4. Externalized Configuration
+- **Never Hardcode Secrets**: Use environment variables or secret management
+- **Use Placeholders**: Use `${VARIABLE_NAME:default_value}` syntax
+- **Type Safety**: Use `@ConfigurationProperties` for type-safe configuration
+
+```java
+@ConfigurationProperties(prefix = "app.jwt")
+@Data
+public class JwtProperties {
+    private String secret;
+    private Long expirationMs;
+    private String issuer;
+}
+
+// Usage
+@Configuration
+@EnableConfigurationProperties(JwtProperties.class)
+public class JwtConfig {
+    @Bean
+    public JwtTokenProvider jwtTokenProvider(JwtProperties properties) {
+        return new JwtTokenProvider(properties);
+    }
+}
+```
+
+## 5. Database Configuration
+- **Connection Pooling**: Use HikariCP (Spring Boot default)
+- **Connection Pool Size**: Configure based on expected load
+  - Dev: Small pool (5-10 connections)
+  - Prod: Larger pool (20-50 connections, based on DB capacity)
+- **Connection Timeout**: Set appropriate timeouts
+
+```yaml
+spring:
+  datasource:
+    hikari:
+      maximum-pool-size: 20
+      minimum-idle: 5
+      connection-timeout: 30000
+      idle-timeout: 600000
+      max-lifetime: 1800000
+```
+
+## 6. Feature Flags
+- **Use Configuration Properties**: Implement feature flags via `@ConfigurationProperties`
+- **Environment-Based**: Enable/disable features per environment
+- **Runtime Toggle**: Consider using feature flag service (LaunchDarkly, etc.) for runtime toggles
+
+```yaml
+app:
+  features:
+    enable-notification-service: true
+    enable-analytics: false
+    enable-beta-features: ${ENABLE_BETA:false}
+```
+
+```java
+@ConfigurationProperties(prefix = "app.features")
+@Data
+public class FeatureFlags {
+    private boolean enableNotificationService;
+    private boolean enableAnalytics;
+    private boolean enableBetaFeatures;
+}
+```
+
+## 7. Environment Variables Naming
+- **Consistent Naming**: Use UPPER_SNAKE_CASE for environment variables
+- **Prefix Convention**: Prefix with application name if needed (e.g., `COACHED_DB_URL`)
+- **Documentation**: Document all required environment variables in README
+
+## 8. Configuration Validation
+- **Startup Validation**: Validate critical configuration on startup
+- **Fail Fast**: Fail application startup if required config is missing
+
+```java
+@Component
+@RequiredArgsConstructor
+public class ConfigurationValidator implements ApplicationListener<ApplicationReadyEvent> {
+    private final JwtProperties jwtProperties;
+    
+    @Override
+    public void onApplicationEvent(ApplicationReadyEvent event) {
+        if (jwtProperties.getSecret() == null || jwtProperties.getSecret().isBlank()) {
+            throw new IllegalStateException("JWT secret is not configured");
+        }
+    }
+}
+```
+
+## 9. Docker/Kubernetes Configuration
+- **ConfigMaps**: Use Kubernetes ConfigMaps for non-sensitive config
+- **Secrets**: Use Kubernetes Secrets for sensitive data (passwords, tokens)
+- **Environment Variables**: Inject via environment variables in container
+
+## 10. Configuration Best Practices
+- **Minimize Profile-Specific Files**: Only include differences, inherit from base
+- **Document Defaults**: Document default values and their purpose
+- **Version Control**: Commit non-sensitive configs, exclude secrets
+- **Review Changes**: Review configuration changes in PRs carefully

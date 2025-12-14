@@ -1,0 +1,99 @@
+---
+description: Security rules for authentication, authorization, JWT handling, and data encryption in Spring Boot.
+globs: src/main/java/**/*Security*.java, src/main/java/**/*Auth*.java, src/main/java/**/*Jwt*.java, src/main/java/**/*Filter*.java
+alwaysApply: true
+---
+Globs: src/main/java/**/*Security*.java, src/main/java/**/*Auth*.java, src/main/java/**/*Jwt*.java
+
+# Security & Authentication Rules
+
+## 1. Authentication Strategy
+- **JWT-based Authentication**: Use JWT tokens for stateless authentication
+- **Token Storage**: Store refresh tokens in Redis (with expiration)
+- **Access Token**: Short-lived (15-30 minutes)
+- **Refresh Token**: Long-lived (7-30 days), stored securely
+
+## 2. Spring Security Configuration
+- **Security Filter Chain**: Configure via `SecurityFilterChain` bean (not deprecated `WebSecurityConfigurerAdapter`)
+- **Password Encoding**: Always use `BCryptPasswordEncoder` (strength: 10-12)
+- **CSRF Protection**: Enable for state-changing operations (POST, PUT, DELETE)
+- **CORS Configuration**: Configure allowed origins, methods, headers explicitly
+
+```java
+@Configuration
+@EnableWebSecurity
+public class SecurityConfig {
+    @Bean
+    public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
+        http
+            .csrf(csrf -> csrf.csrfTokenRepository(CookieCsrfTokenRepository.withHttpOnlyFalse()))
+            .cors(cors -> cors.configurationSource(corsConfigurationSource()))
+            .authorizeHttpRequests(auth -> auth
+                .requestMatchers("/api/v1/auth/**").permitAll()
+                .requestMatchers("/api/v1/public/**").permitAll()
+                .anyRequest().authenticated()
+            )
+            .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+            .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class);
+        return http.build();
+    }
+}
+```
+
+## 3. JWT Token Handling
+- **Token Provider**: Create a dedicated `JwtTokenProvider` class
+- **Claims**: Store minimal user info (userId, email, roles) in JWT claims
+- **Validation**: Always validate token signature, expiration, and issuer
+- **Error Handling**: Return 401 Unauthorized for invalid/expired tokens
+
+## 4. Password Security
+- **Never Store Plain Text**: Always hash passwords before storage
+- **Salt**: Use BCrypt (automatic salt generation)
+- **Password Policy**: Enforce minimum length (8+), complexity requirements
+- **Reset Flow**: Use secure tokens with expiration for password reset
+
+## 5. API Security Best Practices
+- **Rate Limiting**: Implement rate limiting for authentication endpoints (prevent brute force)
+- **Input Validation**: Validate all inputs (use `@Valid`, `@NotNull`, etc.)
+- **SQL Injection Prevention**: Always use parameterized queries (JPA/Hibernate handles this)
+- **XSS Prevention**: Sanitize user inputs, use Content Security Policy headers
+
+## 6. Data Encryption
+- **At Rest**: Use database encryption for sensitive fields (PII, health data)
+- **In Transit**: Always use HTTPS/TLS (enforce in production)
+- **Sensitive Fields**: Encrypt fields like email, phone, health metrics before storage
+- **Key Management**: Store encryption keys in secure key management service
+
+## 7. Authorization
+- **Role-Based Access Control (RBAC)**: Use Spring Security's `@PreAuthorize` or `@Secured`
+- **Method-Level Security**: Enable with `@EnableMethodSecurity`
+- **Resource-Level Authorization**: Check ownership/permissions in Service layer
+
+```java
+@Service
+@PreAuthorize("hasRole('USER')")
+public class AnalysisService {
+    @PreAuthorize("hasRole('ADMIN') or #userId == authentication.principal.id")
+    public AnalysisResult getAnalysis(Long userId, Long analysisId) {
+        // ...
+    }
+}
+```
+
+## 8. Security Headers
+- **Add Security Headers**: Use `SecurityHeadersConfig` or Spring Security defaults
+  - `X-Content-Type-Options: nosniff`
+  - `X-Frame-Options: DENY`
+  - `X-XSS-Protection: 1; mode=block`
+  - `Strict-Transport-Security: max-age=31536000`
+
+## 9. Logging Security Events
+- **Log Authentication Failures**: Track failed login attempts (for security monitoring)
+- **Never Log Passwords**: Never log passwords, tokens, or sensitive data
+- **Log Security Events**: Log authorization failures, token validation failures
+
+## 10. Health Data Protection (GDPR/HIPAA Considerations)
+- **Data Minimization**: Only collect necessary health data
+- **Access Logging**: Log who accessed health data and when
+- **Data Retention**: Implement data retention policies
+- **Right to Deletion**: Support user data deletion requests
